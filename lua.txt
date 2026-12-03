@@ -1,0 +1,390 @@
+local RS   = game:GetService("ReplicatedStorage")
+local WS   = game:GetService("Workspace")
+local PLRS = game:GetService("Players")
+local LP   = PLRS.LocalPlayer
+local PG   = LP:WaitForChild("PlayerGui")
+
+local SoftBody = RS:WaitForChild("SoftBody", 10)
+local Remotes  = SoftBody and SoftBody:WaitForChild("Remotes", 10)
+if not Remotes then return warn("[SB] Remotes not found") end
+
+local R = {
+    money  = Remotes:FindFirstChild("MoneyEvent"),
+    skill  = Remotes:FindFirstChild("SkillBank"),
+    xp     = Remotes:FindFirstChild("XPEvent")
+             or Remotes:FindFirstChild("AddXP")
+             or Remotes:FindFirstChild("ExpEvent"),
+    level  = Remotes:FindFirstChild("LevelEvent")
+             or Remotes:FindFirstChild("SetLevel"),
+}
+
+local function findStat(names)
+    local ls = LP:FindFirstChild("leaderstats")
+    if ls then
+        for _, v in ipairs(ls:GetChildren()) do
+            for _, n in ipairs(names) do
+                if v.Name:lower():find(n) then return v end
+            end
+        end
+    end
+    for _, v in ipairs(LP:GetChildren()) do
+        if v:IsA("IntValue") or v:IsA("NumberValue") then
+            for _, n in ipairs(names) do
+                if v.Name:lower():find(n) then return v end
+            end
+        end
+    end
+    local pg = LP:FindFirstChild("PlayerGui")
+    if pg then
+        for _, v in ipairs(pg:GetDescendants()) do
+            if (v:IsA("IntValue") or v:IsA("NumberValue")) then
+                for _, n in ipairs(names) do
+                    if v.Name:lower():find(n) then return v end
+                end
+            end
+        end
+    end
+end
+
+local moneyStat = findStat({"money","cash","coins","balance","$","dinero"})
+local skillStat = findStat({"skill","xp","exp","level","point"})
+local levelStat = findStat({"lvl","level"})
+
+local function watch(stat, label, uiRef)
+    if not stat then return end
+    stat:GetPropertyChangedSignal("Value"):Connect(function()
+        if uiRef then uiRef(stat.Value) end
+    end)
+end
+
+local carCache = {}
+local carCacheTime = 0
+
+local function refreshCars()
+    if tick() - carCacheTime < 3 then return carCache end
+    carCacheTime = tick()
+    carCache = {}
+    local crashTest = WS:FindFirstChild("CrashTest")
+    local cars = crashTest and crashTest:FindFirstChild("Cars")
+    if not cars then return carCache end
+    local myNameL = LP.Name:lower()
+    for _, car in ipairs(cars:GetChildren()) do
+        table.insert(carCache, car)
+        if car.Name:lower():find(myNameL, 1, true) then
+            carCache[1], carCache[#carCache] = carCache[#carCache], carCache[1]
+            break
+        end
+    end
+    return carCache
+end
+
+local function getCar()
+    local list = refreshCars()
+    return list[1]
+end
+
+local payloadSets = {
+    money = {
+        {label = "car+val",      fn = function(val) return {getCar(), val} end},
+        {label = "car+val+true", fn = function(val) return {getCar(), val, true} end},
+        {label = "val only",     fn = function(val) return {val} end},
+        {label = "add+val",      fn = function(val) return {"add", val} end},
+        {label = "give+val",     fn = function(val) return {"give", val} end},
+        {label = "collect",      fn = function(val) return {"collect", val} end},
+        {label = "reward",       fn = function(val) return {"reward", val} end},
+        {label = "car+val+nil",  fn = function(val) return {getCar(), val, nil} end},
+        {label = "car,val,val",  fn = function(val) return {getCar(), val, val} end},
+    },
+    skill = {
+        {label = "val",          fn = function(val) return {val} end},
+        {label = "add+val",      fn = function(val) return {"add", val} end},
+        {label = "give+val",     fn = function(val) return {"give", val} end},
+        {label = "unlock+val",   fn = function(val) return {"unlock", val} end},
+        {label = "val+true",     fn = function(val) return {val, true} end},
+        {label = "set+val",      fn = function(val) return {"set", val} end},
+        {label = "val,val",      fn = function(val) return {val, val} end},
+    },
+    xp = {
+        {label = "val",          fn = function(val) return {val} end},
+        {label = "add+val",      fn = function(val) return {"add", val} end},
+        {label = "give+val",     fn = function(val) return {"give", val} end},
+        {label = "xp+val",       fn = function(val) return {"xp", val} end},
+    },
+    level = {
+        {label = "val",          fn = function(val) return {val} end},
+        {label = "set+val",      fn = function(val) return {"set", val} end},
+        {label = "lvl+val",      fn = function(val) return {"lvl", val} end},
+    },
+}
+
+local scores = {}
+for remoteName, set in pairs(payloadSets) do
+    scores[remoteName] = {}
+    for i in ipairs(set) do scores[remoteName][i] = {ok=0, fail=0} end
+end
+
+local function pickPayload(remoteName)
+    local set = payloadSets[remoteName]
+    if not set then return nil end
+    local best, bestScore = 1, -math.huge
+    for i = 1, #set do
+        local s = scores[remoteName][i]
+        local score = s.ok - s.fail
+        if score > bestScore then best, bestScore = i, score end
+    end
+    return best
+end
+
+local CONFIG = {
+    moneyVal   = 999999,
+    skillVal   = 999999,
+    xpVal      = 999999,
+    levelVal   = 9999,
+    baseDelay  = 120,
+    jitter     = 80,
+    running    = true,
+    stats      = {
+        money  = {ok=0, fail=0},
+        skill  = {ok=0, fail=0},
+        xp     = {ok=0, fail=0},
+        level  = {ok=0, fail=0},
+    },
+    lastErr    = nil,
+}
+
+local function tryFire(remoteName, remote, value)
+    if not remote then return end
+    local idx = pickPayload(remoteName)
+    local set = payloadSets[remoteName]
+    if not idx or not set then return end
+    local entry = set[idx]
+    local ok, args = pcall(entry.fn, value)
+    if not ok or not args then return end
+
+    local fired = false
+    if remote:IsA("RemoteFunction") then
+        local ok2, ret = pcall(remote.InvokeServer, remote, table.unpack(args))
+        fired = ok2 and (ret ~= false and ret ~= nil)
+        if not ok2 then CONFIG.lastErr = tostring(ret) end
+    else
+        local ok2, err = pcall(remote.FireServer, remote, table.unpack(args))
+        fired = ok2
+        if not ok2 then CONFIG.lastErr = tostring(err) end
+    end
+
+    if fired then
+        scores[remoteName][idx].ok = scores[remoteName][idx].ok + 1
+        CONFIG.stats[remoteName].ok = CONFIG.stats[remoteName].ok + 1
+    else
+        scores[remoteName][idx].fail = scores[remoteName][idx].fail + 1
+        CONFIG.stats[remoteName].fail = CONFIG.stats[remoteName].fail + 1
+        if scores[remoteName][idx].fail >= 5 then
+            scores[remoteName][idx].ok = 0
+            scores[remoteName][idx].fail = 0
+        end
+    end
+end
+
+task.spawn(function()
+    while CONFIG.running do
+        if R.money then tryFire("money", R.money, CONFIG.moneyVal) end
+        if R.skill then tryFire("skill", R.skill, CONFIG.skillVal) end
+        if R.xp then tryFire("xp", R.xp, CONFIG.xpVal) end
+        if R.level then tryFire("level", R.level, CONFIG.levelVal) end
+        local waitMs = CONFIG.baseDelay + math.random(0, CONFIG.jitter)
+        task.wait(waitMs / 1000)
+    end
+end)
+
+pcall(function()
+    local old = PG:FindFirstChild("SBInjectorV2")
+    if old then old:Destroy() end
+end)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "SBInjectorV2"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 100
+gui.Parent = PG
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 300, 0, 280)
+frame.Position = UDim2.new(0.5, -150, 0, 40)
+frame.BackgroundColor3 = Color3.fromRGB(16, 16, 22)
+frame.BorderSizePixel = 0
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color = Color3.fromRGB(0, 180, 220)
+stroke.Thickness = 1.5
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 32)
+title.BackgroundColor3 = Color3.fromRGB(28, 28, 40)
+title.Text = "SB INJECTOR v2"
+title.TextColor3 = Color3.fromRGB(0, 200, 240)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.Parent = frame
+Instance.new("UICorner", title).CornerRadius = UDim.new(0, 12)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -20, 0, 22)
+statusLbl.Position = UDim2.new(0, 10, 0, 38)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "● RUNNING"
+statusLbl.TextColor3 = Color3.fromRGB(80, 220, 100)
+statusLbl.Font = Enum.Font.GothamBold
+statusLbl.TextSize = 12
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Parent = frame
+
+local statLbl = Instance.new("TextLabel")
+statLbl.Size = UDim2.new(1, -20, 0, 80)
+statLbl.Position = UDim2.new(0, 10, 0, 62)
+statLbl.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
+statLbl.Text = ""
+statLbl.TextColor3 = Color3.fromRGB(200, 200, 230)
+statLbl.Font = Enum.Font.Code
+statLbl.TextSize = 11
+statLbl.TextXAlignment = Enum.TextXAlignment.Left
+statLbl.TextYAlignment = Enum.TextYAlignment.Top
+statLbl.Parent = frame
+Instance.new("UICorner", statLbl).CornerRadius = UDim.new(0, 6)
+local pad = Instance.new("UIPadding", statLbl)
+pad.PaddingLeft = UDim.new(0, 8)
+pad.PaddingTop = UDim.new(0, 6)
+
+local actualLbl = Instance.new("TextLabel")
+actualLbl.Size = UDim2.new(1, -20, 0, 40)
+actualLbl.Position = UDim2.new(0, 10, 0, 148)
+actualLbl.BackgroundColor3 = Color3.fromRGB(22, 30, 22)
+actualLbl.Text = ""
+actualLbl.TextColor3 = Color3.fromRGB(120, 240, 140)
+actualLbl.Font = Enum.Font.GothamBold
+actualLbl.TextSize = 12
+actualLbl.TextXAlignment = Enum.TextXAlignment.Left
+actualLbl.Parent = frame
+Instance.new("UICorner", actualLbl).CornerRadius = UDim.new(0, 6)
+local pad2 = Instance.new("UIPadding", actualLbl)
+pad2.PaddingLeft = UDim.new(0, 8)
+
+local function mkBtn(txt, col, x, w, y, h)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0, w, 0, h or 32)
+    b.Position = UDim2.new(0, x, 0, y)
+    b.BackgroundColor3 = col
+    b.Text = txt
+    b.TextColor3 = Color3.fromRGB(240, 240, 255)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.Parent = frame
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    return b
+end
+
+local stopBtn  = mkBtn("STOP",  Color3.fromRGB(180, 50, 60), 10,  90, 196)
+local rerateBtn = mkBtn("SLOW", Color3.fromRGB(120, 90, 40), 105, 90, 196)
+local clearBtn = mkBtn("RESET", Color3.fromRGB(60, 90, 130), 200, 90, 196)
+
+local valBox = Instance.new("TextBox")
+valBox.Size = UDim2.new(1, -20, 0, 30)
+valBox.Position = UDim2.new(0, 10, 0, 238)
+valBox.BackgroundColor3 = Color3.fromRGB(28, 28, 40)
+valBox.Text = tostring(CONFIG.moneyVal)
+valBox.TextColor3 = Color3.fromRGB(0, 200, 240)
+valBox.Font = Enum.Font.GothamBold
+valBox.TextSize = 12
+valBox.PlaceholderText = "money value"
+valBox.Parent = frame
+Instance.new("UICorner", valBox).CornerRadius = UDim.new(0, 6)
+valBox.FocusLost:Connect(function()
+    local n = tonumber(valBox.Text)
+    if n and n > 0 then CONFIG.moneyVal = math.floor(n) end
+end)
+
+stopBtn.MouseButton1Click:Connect(function()
+    CONFIG.running = not CONFIG.running
+    if CONFIG.running then
+        stopBtn.Text = "STOP"
+        stopBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
+        statusLbl.Text = "● RUNNING"
+        statusLbl.TextColor3 = Color3.fromRGB(80, 220, 100)
+        task.spawn(function()
+            while CONFIG.running do
+                if R.money then tryFire("money", R.money, CONFIG.moneyVal) end
+                if R.skill then tryFire("skill", R.skill, CONFIG.skillVal) end
+                if R.xp then tryFire("xp", R.xp, CONFIG.xpVal) end
+                if R.level then tryFire("level", R.level, CONFIG.levelVal) end
+                task.wait((CONFIG.baseDelay + math.random(0, CONFIG.jitter)) / 1000)
+            end
+        end)
+    else
+        stopBtn.Text = "START"
+        stopBtn.BackgroundColor3 = Color3.fromRGB(50, 160, 80)
+        statusLbl.Text = "● STOPPED"
+        statusLbl.TextColor3 = Color3.fromRGB(220, 80, 80)
+    end
+end)
+
+rerateBtn.MouseButton1Click:Connect(function()
+    CONFIG.baseDelay = CONFIG.baseDelay + 100
+    if CONFIG.baseDelay > 800 then CONFIG.baseDelay = 60 end
+    rerateBtn.Text = CONFIG.baseDelay .. "ms"
+end)
+
+clearBtn.MouseButton1Click:Connect(function()
+    for k in pairs(CONFIG.stats) do
+        CONFIG.stats[k].ok = 0
+        CONFIG.stats[k].fail = 0
+    end
+    for k, set in pairs(scores) do
+        for i in ipairs(set) do scores[k][i] = {ok=0, fail=0} end
+    end
+end)
+
+task.spawn(function()
+    while gui.Parent do
+        local lines = {}
+        for _, name in ipairs({"money","skill","xp","level"}) do
+            if R[name] then
+                local s = CONFIG.stats[name]
+                local pidx = pickPayload(name)
+                local plabel = payloadSets[name][pidx] and payloadSets[name][pidx].label or "?"
+                table.insert(lines, string.format("%-6s ok=%-4d fail=%-4d p=%s", name, s.ok, s.fail, plabel))
+            end
+        end
+        if CONFIG.lastErr then
+            table.insert(lines, "err: " .. CONFIG.lastErr:sub(1, 30))
+        end
+        statLbl.Text = table.concat(lines, "\n")
+
+        local actual = {}
+        if moneyStat then table.insert(actual, "Money=" .. tostring(moneyStat.Value)) end
+        if skillStat then table.insert(actual, "Skill=" .. tostring(skillStat.Value)) end
+        if #actual == 0 then actual = {"No stat objects found"} end
+        actualLbl.Text = table.concat(actual, " | ")
+
+        task.wait(0.4)
+    end
+end)
+
+local drag, ds, sp = false, nil, nil
+title.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1
+       or i.UserInputType == Enum.UserInputType.Touch then
+        drag = true; ds = i.Position; sp = frame.Position
+        i.Changed:Connect(function()
+            if i.UserInputState == Enum.UserInputState.End then drag = false end
+        end)
+    end
+end)
+game:GetService("UserInputService").InputChanged:Connect(function(i)
+    if drag and (i.UserInputType == Enum.UserInputType.MouseMovement
+       or i.UserInputType == Enum.UserInputType.Touch) then
+        local d = i.Position - ds
+        frame.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+    end
+end)
