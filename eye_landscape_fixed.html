@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>eye</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;display:flex;align-items:center;justify-content:center}
+canvas{display:block}
+</style></head><body>
+<canvas id="c"></canvas>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let Wd,Hd,dpr,cols=96,rows,cw,chh;
+function resize(){
+  dpr=Math.min(devicePixelRatio||1,2);
+
+  // Use the entire screen in both portrait and landscape.
+  // The eye keeps its original proportions and stays centered;
+  // the unused area remains pure black (no portrait rectangle).
+  Wd=innerWidth;
+  Hd=innerHeight;
+
+  cv.style.width=Wd+'px';
+  cv.style.height=Hd+'px';
+  cv.width=Math.round(Wd*dpr);
+  cv.height=Math.round(Hd*dpr);
+
+  const virtualW=Math.min(Wd,Hd*9/16);
+  cw=virtualW/cols;
+  chh=cw*1.7;
+  rows=Math.ceil(Hd/chh);
+}
+addEventListener('resize',resize);resize();
+const rnd=(x,y,s)=>{const n=Math.sin(x*127.1+y*311.7+s*74.7)*43758.5453;return n-Math.floor(n)};
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t)};
+const W=.96,H0=.56,EY=-.178;
+const B1=".,:",B2="il17t",B3="ZOC3S",B4="8BW%&",B5="@#M$",CODE="01{}<>/;=";
+const TEARS=[{x:-.27,ph:0,sp:1/7.5,len:1.5},{x:.34,ph:3.4,sp:1/9,len:1.3}];
+let r,g,b;
+const mix=(cr,cg,cb,a)=>{r+=(cr-r)*a;g+=(cg-g)*a;b+=(cb-b)*a};
+function gaze(T){
+  const seg=Math.floor(T/1.4);
+  const tg=s=>s%3===0?[0,0]:[(rnd(s,1,1)-.5)*.5,(rnd(s,2,2)-.5)*.2];
+  const a=tg(seg-1),c=tg(seg);
+  const u=clamp((T-seg*1.4)/.16,0,1),e=1-Math.pow(1-u,3);
+  return [a[0]+(c[0]-a[0])*e+.004*Math.sin(T*41),a[1]+(c[1]-a[1])*e+.003*Math.sin(T*37),seg%3===0];
+}
+let last=0;
+function loop(ts){
+  requestAnimationFrame(loop);
+  if(ts-last<33)return;last=ts;
+  const T=ts/1000;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.fillStyle='#000';ctx.fillRect(0,0,Wd,Hd);
+  ctx.font=`bold ${cw*1.6}px monospace`;ctx.textAlign='left';ctx.textBaseline='top';
+  const ph=(T%1.1)/1.1;
+  const beat=Math.max(Math.exp(-Math.pow((ph-.1)*12,2)),.6*Math.exp(-Math.pow((ph-.32)*12,2)));
+  const bs=Math.floor(T/4.3),bt=T-bs*4.3-rnd(bs,3,3)*2;
+  const o=(bt>0&&bt<.26)?Math.max(.03,1-Math.sin(Math.PI*bt/.26)):1;
+  const H=H0*o;
+  const [gx,gy,stare]=gaze(T);
+  const ri=.36*(1+.02*beat),pr=(stare?.46:.36)-.06*beat;
+  const sc=1+.012*beat;
+  const glitch=(T%5)<.14;
+  const k7=Math.floor(T*7);
+  const virtualW=Math.min(Wd,Hd*9/16);
+  const virtualHalf=virtualW/2;
+  const totalCols=Math.ceil(Wd/cw);
+  const left=(Wd-virtualW)/2;
+
+  for(let y=0;y<rows;y++){
+    const screenY=(y+.5)*chh;
+    const py=(screenY-Hd/2)/virtualHalf;
+    const gsh=glitch&&rnd(Math.floor(y/5),1,Math.floor(T*10))>.65?(rnd(y,2,3)-.5)*.25:0;
+    for(let x=0;x<totalCols;x++){
+      const screenX=(x+.5)*cw;
+      const px=((screenX-Wd/2)/virtualHalf+gsh)/sc,dy=(py-EY)/sc;
+      r=0;g=0;b=0;let code=false;
+      const ax=1-(px/W)*(px/W);
+      let inside=false,top=0,bot=0;
+      if(ax>0){top=-H*Math.pow(ax,.9);bot=.7*H*ax;inside=dy>top&&dy<bot}
+      if(inside){
+        const u=px/W;
+        const e=Math.min(dy-top,bot-dy)/(H*.55+.001);
+        let shade=(.3+.7*Math.sqrt(clamp(e,0,1)))*(1-.25*u*u*u*u);
+        const ddx=px-gx,ddy=dy-gy,dd=Math.hypot(ddx,ddy),d=dd/ri,ang=Math.atan2(ddy,ddx);
+        if(d<1){
+          if(d<pr){r=g=b=4}
+          else{
+            const fib=.5+.5*Math.sin(ang*34+Math.sin(ang*5+T*.3)*2);
+            const m=(d-pr)/(1-pr),br=(1-m)*(.55+.45*fib)+.15*fib;
+            r=70+185*br;g=6+110*br*br;b=6+30*br*br;
+            if(d>.86){const k=(d-.86)/.14;r*=1-.75*k;g*=1-.8*k;b*=1-.8*k}
+          }
+          const s2=.5+.5*shade;r*=s2;g*=s2;b*=s2;
+          if(Math.hypot(px-(gx-.3*ri),dy-(gy-.32*ri))<.05)mix(255,255,255,.95);
+        }else{
+          r=240;g=226;b=216;
+          const n1=Math.sin(ang*8+3*Math.sin(d*7+T*.15)+Math.sin(ang*3.1)*2);
+          const v1=Math.pow(clamp(1-Math.abs(n1)*6,0,1),1.5);
+          const n2=Math.sin(ang*17+2*Math.sin(d*11)+1.7);
+          const v2=Math.pow(clamp(1-Math.abs(n2)*9,0,1),1.5)*.6;
+          const fade=.25+.75*smooth(1,2.2,d);
+          const vein=(v1+v2)*fade*(.8+.35*beat);
+          const dr=clamp(.15+.45*u*u+.3*(dy/H0)*(dy/H0),0,1);
+          mix(205,45,45,dr*.55);
+          mix(165,5,15,clamp(vein,0,.95));
+          const sp=Math.exp(-(Math.pow((px+.45)/.12,2)+Math.pow((dy+.22)/.07,2)))*.5;
+          r*=shade;g*=shade;b*=shade;
+          mix(255,255,255,sp);
+          if(e<.07)mix(80,8,14,(1-e/.07)*.7);
+        }
+      }else{
+        const dist=Math.hypot(Math.max(0,Math.abs(px)-W),dy<top?top-dy:(dy>bot?dy-bot:0));
+        const glow=Math.exp(-dist*3.2);
+        r=130*glow+22+60*glow*beat;g=4;b=8;code=true;
+      }
+      for(const t of TEARS){
+        const L=(((T+t.ph)*t.sp)%1)*t.len;
+        const y0=.7*H0*(1-(t.x/W)*(t.x/W));
+        const dyy=dy-y0;
+        if(dyy>0&&dyy<L+.05){
+          const xw=t.x+.012*Math.sin(dyy*12+t.x*5);
+          const dx=Math.abs(px-xw),wid=.012+.008*(dyy/(L+.01)),hd=Math.hypot(dx,dyy-L);
+          const fa=1-smooth(.8,1,L/t.len);
+          if(hd<.05){mix(210,8,20,fa);if(Math.hypot(px-xw+.015,dy-L-y0+.015)<.015)mix(255,160,160,.8*fa);code=false}
+          else if(dx<wid&&dyy<L){mix(170,0,12,.9*fa);code=false}
+        }
+      }
+      const lum=(.3*r+.59*g+.11*b)/255;
+      if(lum<.045)continue;
+      let ch;
+      if(code)ch=CODE[Math.floor(rnd(x,y,k7)*CODE.length)];
+      else{const set=lum<.12?B1:lum<.28?B2:lum<.48?B3:lum<.72?B4:B5;ch=set[Math.floor(rnd(x,y,k7)*set.length)]}
+      ctx.fillStyle=`rgb(${Math.min(255,r*1.25+12)|0},${Math.min(255,g*1.25+6)|0},${Math.min(255,b*1.25+6)|0})`;
+      ctx.fillText(ch,x*cw,y*chh);
+    }
+  }
+}
+requestAnimationFrame(loop);
+</script></body></html>
